@@ -1864,6 +1864,7 @@ ${typeof window.okSupKB === 'function' ? window.okSupKB() : ''} People available
   /* ---------------- the logger ---------------- */
   const Q = []; let flushT = null;
   const log = (kind, name, extra) => { if (!on() || !live() || !name) return; Q.push(Object.assign({ at: new Date().toISOString(), person: me(), kind, name: String(name).slice(0, 120), device: dev() }, extra || {})); if (Q.length >= 40) flush(); else if (!flushT) flushT = setTimeout(flush, 20000); };
+  window.okEvLog = log; /* 30 Nov: the idle lock reports why it locked (Ahmed Elsayed's ticket #SG6V) */
   async function flush() { clearTimeout(flushT); flushT = null; if (!Q.length || !live()) { Q.length = 0; return; } const rows = Q.splice(0, 200); try { await S.sb.rpc('nf_ev_log', { rows }); } catch (e) { /* best effort */ } }
   document.addEventListener('visibilitychange', () => { if (document.hidden) { navEnd(); flush(); } });
   window.addEventListener('pagehide', () => { navEnd(); flush(); });
@@ -4921,28 +4922,35 @@ html[data-theme="dark"] #oklock{background:#0d1719}
   /* ---------------- 2) the computer locks itself ---------------- */
   const IDLE = 15 * 60e3; let last = Date.now(), lockedNow = false;
   const lockable = () => !!S.session && !phone() && !(typeof role === 'function' && role() === 'kiosk') && !(S.route && S.route.view === 'okqr');
-  const bump = () => { if (!lockedNow) last = Date.now(); };
+  /* 30 Nov (Ahmed Elsayed, #SG6V «keeps asking me to sign in while I work in Excel and CAD»): every window / tab of the system
+     on this computer shares one idle clock — work in one keeps the others open, and opening one opens them all. */
+  const BC = (() => { try { return typeof BroadcastChannel === 'function' ? new BroadcastChannel('ok-lock') : null; } catch (e) { return null; } })();
+  let sharedAt = 0; const share = t => { if (!BC) return; try { BC.postMessage({ t, at: Date.now() }); } catch (e) { /* */ } };
+  const evlog = (name, meta) => { try { if (window.okEvLog) window.okEvLog('lock', name, { meta }); } catch (e) { /* */ } };
+  const bump = () => { if (lockedNow) return; last = Date.now(); if (last - sharedAt > 5000) { sharedAt = last; share('act'); } };
   ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart', 'scroll'].forEach(e => window.addEventListener(e, bump, { passive: true, capture: true }));
-  const unlock = () => { lockedNow = false; last = Date.now(); setTimeout(() => { try { offerAsk(); } catch (e) { /* */ } }, 1500); stopWait(); try { sessionStorage.removeItem('ok.locked'); } catch (e) { /* */ } const g = document.getElementById('oklock'); if (g) g.remove(); };
-  const lock = () => {
+  const unlock = (via) => { const was = lockedNow; if (was && via !== 'other') { share('unlock'); evlog('unlock', { via: via || 'app' }); } lockedNow = false; last = Date.now(); setTimeout(() => { try { offerAsk(); } catch (e) { /* */ } }, 1500); stopWait(); try { sessionStorage.removeItem('ok.locked'); } catch (e) { /* */ } const g = document.getElementById('oklock'); if (g) g.remove(); };
+  const lock = (why) => {
     if (lockedNow || !lockable()) return; lockedNow = true; close(); try { sessionStorage.setItem('ok.locked', '1'); } catch (e) { /* */ }
+    if (why !== 'refresh') evlog(typeof why === 'string' ? why : 'manual', { sys: SYS.on, bg: SYS.bg, hidden: document.hidden, idleMin: Math.round((Date.now() - last) / 60000) });
+    const lgn = (S.sbUser && ((S.sbUser.user_metadata || {}).login || String(S.sbUser.email || '').split('@')[0])) || '';
     let logo = '_src/brand/lockup.png'; try { logo = new URL('_src/brand/lockup.png', document.baseURI).href; } catch (e) { /* */ }
     const nm = (S.session && S.session.name) || '';
     document.body.insertAdjacentHTML('beforeend', `<div id="oklock" dir="${en() ? 'ltr' : 'rtl'}"><div class="box">
       <div class="who"><img src="${esc(logo)}" alt="Ökoplan Landscaping" onerror="this.style.display='none'"><div class="grow"><h2>${esc(L('السيستم اتقفل', 'The system is locked'))}</h2><small>${esc(nm)} · ${esc(L('اتقفل لوحده بعد 15 دقيقة من غير استخدام', 'Locked by itself after 15 idle minutes'))}</small></div></div>
       <div class="okls"><h3>${esc(L('اعمل سكان من موبايلك', 'Scan with your phone'))}</h3><p>${esc(L('افتح تطبيق Ökoplan على موبايلك — الكاميرا هتفتح لوحدها (أو علامة + ← «امسح الكود»).', 'Open the Ökoplan app on your phone — the camera opens by itself (or + → «Scan a code»).'))}</p><div class="okkey" data-okhost></div></div>
-      <form class="okls" autocomplete="off"><h3>${esc(L('أو كلمة السر', 'Or your password'))}</h3><input type="password" name="pw" autocomplete="current-password" placeholder="${esc(L('كلمة السر', 'Password'))}"><div class="err"></div><button type="submit" class="go">${esc(L('افتح', 'Unlock'))}</button><button type="button" class="out" data-out>${esc(L('تسجيل خروج', 'Sign out'))}</button></form></div></div>`);
+      <form class="okls" autocomplete="on"><h3>${esc(L('أو كلمة السر', 'Or your password'))}</h3><input type="text" name="username" autocomplete="username" value="${esc(lgn)}" readonly tabindex="-1" aria-hidden="true" style="position:absolute;opacity:0;pointer-events:none;width:1px;height:1px"><input type="password" name="pw" autocomplete="current-password" placeholder="${esc(L('كلمة السر', 'Password'))}"><div class="err"></div><button type="submit" class="go">${esc(L('افتح', 'Unlock'))}</button><button type="button" class="out" data-out>${esc(L('تسجيل خروج', 'Sign out'))}</button></form></div></div>`);
     const g = document.getElementById('oklock'); const f = g.querySelector('form'); const err = f.querySelector('.err');
     const kh = g.querySelector('[data-okhost]'); const WK = ['mousemove', 'mousedown', 'keydown', 'touchstart'];
     const unwake = () => WK.forEach(e => window.removeEventListener(e, wake, true));
     const wake = () => { unwake(); if (!document.body.contains(kh) || kh.dataset.on) return; kh.dataset.on = '1'; startKey(); };
     kh.innerHTML = `<p class="st">${esc(L('حرّك الماوس — الكود هيظهر', 'Move the mouse — the code shows'))}</p>`;
     setTimeout(() => { if (document.body.contains(kh)) WK.forEach(e => window.addEventListener(e, wake, { capture: true, passive: true })); }, 1500);
-    const startKey = () => keyFlow('unlock', null, kh, async kid => { const r = await rpc('nf_ok_key_use', { p_id: kid, p_purpose: 'unlock' }); if (r === 'ok') { unlock(); toast(L('اتفتح ✓', 'Unlocked ✓')); } else err.textContent = L('مااتفتحش — جرّب كود جديد أو كلمة السر', 'Did not unlock — try a new code or the password'); });
+    const startKey = () => keyFlow('unlock', null, kh, async kid => { const r = await rpc('nf_ok_key_use', { p_id: kid, p_purpose: 'unlock' }); if (r === 'ok') { unlock('qr'); toast(L('اتفتح ✓', 'Unlocked ✓')); } else err.textContent = L('مااتفتحش — جرّب كود جديد أو كلمة السر', 'Did not unlock — try a new code or the password'); });
     f.addEventListener('submit', async ev => { ev.preventDefault(); const pw = f.querySelector('[name=pw]').value; if (!pw) return; const b = f.querySelector('.go'); b.disabled = true; err.textContent = '';
-      try { const email = (S.sbUser && S.sbUser.email) || ''; const r = await S.sb.auth.signInWithPassword({ email, password: pw }); if (r.error) throw r.error; unlock(); }
+      try { const email = (S.sbUser && S.sbUser.email) || ''; const r = await S.sb.auth.signInWithPassword({ email, password: pw }); if (r.error) throw r.error; unlock('pw'); }
       catch (e) { err.textContent = L('كلمة السر غلط', 'Wrong password'); } b.disabled = false; });
-    f.querySelector('[data-out]').addEventListener('click', () => { unlock(); const o = document.querySelector('[data-action="logout"]'); if (o) o.click(); else if (ACTIONS.logout) ACTIONS.logout(); });
+    f.querySelector('[data-out]').addEventListener('click', () => { unlock('other'); const o = document.querySelector('[data-action="logout"]'); if (o) o.click(); else if (ACTIONS.logout) ACTIONS.logout(); });
     setTimeout(() => { try { f.querySelector('[name=pw]').focus(); } catch (e) { /* */ } }, 80);
   };
   /* 22 Nov (Mahmoud): smart — «as long as the mouse moves it stays open; when the mouse stops 15 minutes it locks; not
@@ -4955,7 +4963,7 @@ html[data-theme="dark"] #oklock{background:#0d1719}
     if (SYS.on || !idleOK()) return SYS.on; if ((await idlePerm()) !== 'granted') return false;
     try { const d = new IdleDetector(); d.addEventListener('change', () => {
         if (d.userState === 'active' && d.screenState !== 'locked') { bump(); return; }
-        if (!lockedNow && lockable()) lock(); });
+        if (!lockedNow && lockable()) lock(d.screenState === 'locked' ? 'screen-locked' : 'computer-idle'); });
       await d.start({ threshold: IDLE }); SYS.det = d; SYS.on = true; bump(); hideAsk(); return true; } catch (e) { console.warn('[ok] idle', e); return false; }
   }
   /* the one-time «Allow» (the browser asks only after a tap) */
@@ -4980,11 +4988,12 @@ html[data-theme="dark"] #oklock{background:#0d1719}
   document.addEventListener('visibilitychange', () => { if (document.hidden) toBg(); else toFg(); });
   window.addEventListener('blur', toBg); window.addEventListener('focus', toFg);
   setInterval(() => { if (lockedNow || !lockable()) return; if (SYS.on) return; /* the computer's own idle state decides */
-    if (SYS.bg || document.hidden) return; if (Date.now() - last > IDLE) lock(); }, 15e3);
+    if (SYS.bg || document.hidden) return; if (Date.now() - last > IDLE) lock('page-idle'); }, 15e3);
+  if (BC) BC.onmessage = ev => { const m = ev && ev.data; if (!m) return; if (m.t === 'act' && !lockedNow) last = Date.now(); else if (m.t === 'unlock' && lockedNow) unlock('other'); };
   setTimeout(() => { startIdle().then(ok => { if (!ok) setTimeout(offerAsk, 20e3); }); }, 4e3);
   document.addEventListener('nf:login', () => setTimeout(() => { startIdle().then(ok => { if (!ok) setTimeout(offerAsk, 20e3); }); }, 3e3));
   /* a refresh does not open it */
-  if (Array.isArray(RENDER_HOOKS)) RENDER_HOOKS.push(() => { try { let s0 = null; try { s0 = sessionStorage.getItem('ok.locked'); } catch (e) { /* */ } if (s0 && !lockedNow && lockable()) lock(); if (!S.session && lockedNow) unlock(); } catch (e) { /* ignore */ } });
+  if (Array.isArray(RENDER_HOOKS)) RENDER_HOOKS.push(() => { try { let s0 = null; try { s0 = sessionStorage.getItem('ok.locked'); } catch (e) { /* */ } if (s0 && !lockedNow && lockable()) lock('refresh'); if (!S.session && lockedNow) unlock('other'); } catch (e) { /* ignore */ } });
   window.okLockNow = lock;
 
   /* ---------------- the CEO: reset someone's registered phone (from the job description card) ---------------- */
