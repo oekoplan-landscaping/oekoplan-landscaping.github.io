@@ -7379,3 +7379,30 @@ html[data-theme="dark"] .okst .pill.okp-g{color:#5fd3a0}html[data-theme="dark"] 
   if (typeof canSee === 'function') canSee = (base => function (v) { if (v === 'okpq') return pmo(); return base.apply(this, arguments); })(canSee);
   if (typeof OEKO_I18N === 'object') Object.assign(OEKO_I18N, { 'VO والاستفسارات': 'VO & queries' });
 })();
+
+/* ============ punch-out reminder while the app is open — the person's own end of day (ticket #IGXP, Nada 30 Nov 2026) ============
+   app.js's in-app reminder fired at the fixed shift end (16:00) and in Arabic only, while the server reminder (phone) used punch-in + 8 h.
+   Now the open app follows the same rule as the server: flexible shifts → punch-in + 8 h (the break inside, unless policy.flexBreakInside === false);
+   fixed shifts → the shift end. Text in the app language, time written the same way as the phone reminder. */
+(() => { try {
+  const en = () => typeof I18N !== 'undefined' && I18N.lang === 'en';
+  const L = (a, b) => (en() ? b : a);
+  const endMin = (w, row) => { const sh = shiftFor(w) || {}; const pol = S.settings.policy || {}; const a = tmToMin(row && row.in);
+    if ((sh.flexEnd || sh.flexPunch) && a != null) { const hrs = +sh.hours || +pol.flexHours || 8; const brk = pol.flexBreakInside === false ? (+sh.breakMinutes || 0) : 0; return a + hrs * 60 + brk; }
+    return tmToMin(sh.end); };
+  window.okDayEndMin = endMin;
+  if (typeof outReminderDue === 'function') outReminderDue = () => false; // the old fixed-time tick stays silent
+  const tick = async () => { try {
+    const w = S.session && S.session.workerId ? byId('workers', S.session.workerId) : null; if (!w || w.noPunch) return;
+    const row = (attendanceFor(todayISO()) || {})[w.id] || {}; if (!row.in || row.out) return;
+    if (typeof hasOvertimeToday === 'function' && hasOvertimeToday(w.id)) return;
+    const end = endMin(w, row); const now = tmToMin(nowTm()); if (end == null || end >= 1440 || now == null || now < end) return;
+    const k = 'ok.outrem.' + w.id + '.' + todayISO(); try { if (localStorage.getItem(k)) return; localStorage.setItem(k, '1'); } catch (e) { }
+    const t = minToTm(end); const title = L('ما نسيتش بصمة الانصراف؟', 'Did you forget to punch out?');
+    const body = L(`يومك خلص ${t} ولسه ما سجلتش انصراف — سجّل دلوقتي من «بوابتي».`, `Your day ended at ${t} and you have not punched out yet — punch out now from «My portal».`);
+    try { if ('Notification' in window && Notification.permission === 'granted' && navigator.serviceWorker) { const reg = await navigator.serviceWorker.ready; await reg.showNotification(title, { body, tag: 'nf-out', icon: '/icon-192.png', data: { url: '/#/me' } }); return; } } catch (e) { }
+    toast(`${title} ${body}`, 'err');
+  } catch (e) { } };
+  window.okOutRemTick = tick;
+  setInterval(tick, 60000); document.addEventListener('nf:login', () => setTimeout(tick, 4000));
+} catch (e) { console.warn('oeko outrem', e); } })();
