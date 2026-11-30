@@ -1307,12 +1307,36 @@ html[data-theme="dark"] .okflow .okpill.g{color:#86efac}html[data-theme="dark"] 
     ${field(L('المسؤول عن الفرصة', 'Owner'), `<select name="ownerId"><option value="">—</option>${opts(people(), e.ownerId || me(), x => x.name)}</select>`)}${field(L('جهة الاتصال', 'Contact person'), inp('contact', e.contact || ''))}
     ${field(L('فريق العرض (مثلاً منسّق PMO)', 'Offer team (e.g. PMO coordinator)'), `<select name="team" multiple size="4">${people().slice().sort((a, b) => ((b.deptId === 'pmo') - (a.deptId === 'pmo')) || String(a.name || '').localeCompare(String(b.name || ''))).map(x => `<option value="${esc(x.id)}" ${(e.team || []).includes(x.id) ? 'selected' : ''}>${esc(x.name || '')}${x.title ? ' — ' + esc(x.title) : ''}</option>`).join('')}</select>`, 'full')}
     ${field(L('الخطوة الجاية', 'Next action'), inp('nextWhat', e.nextWhat || ''))}${field(L('موعدها', 'Due'), inp('next', e.next || '', 'type="date"'))}
+    ${field(L('تاسك الخطوة الجاية لـ', 'Next-action task for'), `<select name="taskFor"><option value="">${esc(L('أول واحد في فريق العرض', 'The first person on the offer team'))}</option><option value="-" ${e.taskFor === '-' ? 'selected' : ''}>${esc(L('من غير تاسك', 'No task'))}</option>${opts(people(), e.taskFor && e.taskFor !== '-' ? e.taskFor : '', x => x.name)}</select><div class="tiny muted" style="margin-top:4px">${esc(L('الخطوة الجاية بتتحوّل تاسك للشخص ده بميعادها، وبتظهر عندك في المهام والكالندر', 'The next action becomes a task for this person with its due date, and shows in your tasks and calendar'))}</div>`, 'full')}
     ${field(L('ملاحظات (من غير أرقام مالية)', 'Notes (no money figures)'), `<textarea name="notes" rows="3">${esc(e.notes || '')}</textarea>`, 'full')}</div>`;
   const enqSave = async (f, e) => {
     const d = formData(f); if (!d.name) { toast(L('اكتب اسم الطلب', 'Write the enquiry name'), 'err'); return false; }
     const doc = Object.assign({}, e, { name: d.name, developer: d.developer, location: d.location, type: d.type, source: d.source, ownerId: d.ownerId || null, team: Array.from((f.querySelector('[name=team]') || { selectedOptions: [] }).selectedOptions || []).map(o => o.value).filter(Boolean).slice(0, 12), contact: d.contact, nextWhat: d.nextWhat, next: d.next || null, notes: typeof nfUnmaskMoney === 'function' ? d.notes : d.notes, updatedAt: nowISO() });
     if (!doc.id) { doc.id = uid(); doc.stage = 'lead'; doc.createdAt = nowISO(); doc.createdBy = me(); doc.log = [{ at: nowISO(), by: myName(), text: L('اتسجّل الطلب', 'Enquiry logged') }]; }
+    doc.taskFor = d.taskFor || ''; try { await enqTask(doc, e); } catch (x) { console.warn('[ok] enquiry task', x); }
     await Store.save(COL, doc); return doc;
+  };
+  /* 30 Nov (Rawan, ticket #PN2D): «when I add a new enquiry in the CRM, turn it automatically into a task for my team member,
+     in my to-do list and calendar with its due date». The next action becomes a task for the chosen person (default: the first
+     on the offer team) with its due date; Rawan is on it as a participant, so it is in her tasks and her calendar too. The person
+     is put on the offer team, so the link opens the enquiry for him read-only (the rule of 19 Nov) — nothing more. */
+  const enqTask = async (doc, prev) => {
+    if (doc.taskFor === '-' || ['won', 'lost'].includes(doc.stage)) return;
+    const who = doc.taskFor || (doc.team || [])[0] || ''; if (!who) return;
+    if (who !== doc.ownerId && !(doc.team || []).includes(who)) doc.team = (doc.team || []).concat([who]).slice(0, 12);
+    const title = `${doc.nextWhat || L('جهّز العرض', 'Prepare the offer')} — ${doc.name}`; const due = doc.next || null; const now = nowISO();
+    const nm = id => ((typeof byId === 'function' && byId('workers', id)) || {}).name || '';
+    const t0 = doc.taskId && byId('tasks', doc.taskId); const open = t0 && !['done', 'closed', 'cancelled'].includes(t0.status);
+    const tell = tid => { if (who === me()) return; try { if (typeof pushSend === 'function') pushSend(['w:' + who, who], L('تاسك جديد من الـ CRM', 'New task from the CRM'), title, './#/tasks/' + tid, 'okeq-' + tid); } catch (x) { /* */ } };
+    if (open) {
+      if (t0.title === title && (t0.dueDate || null) === due && t0.assigneeId === who) return;
+      await Store.save('tasks', Object.assign({}, t0, { title, dueDate: due, assigneeId: who, updatedAt: now }, t0.assigneeId !== who ? { assignedAt: now } : {}), { silent: true });
+      if (t0.assigneeId !== who) tell(t0.id); return;
+    }
+    if (t0 && prev && prev.nextWhat === doc.nextWhat && (prev.next || null) === due && (prev.taskFor || '') === doc.taskFor) return;   /* done already, nothing new asked */
+    const tid = 'okeq_' + uid(); const parts = who === me() ? [] : [{ id: me(), name: myName() }];
+    await Store.save('tasks', { id: tid, title, desc: L('من فرصة في الـ CRM: ', 'From a CRM enquiry: ') + [doc.name, doc.developer, doc.location].filter(Boolean).join(' · '), deptId: null, assigneeId: who, participants: parts, dueDate: due, priority: 'normal', status: 'open', kind: 'task', source: 'okenq', okEnq: doc.id, createdBy: (S.session && S.session.id) || null, createdByName: myName(), createdAt: now, updatedAt: now, assignedAt: now, link: '#/enquiries/' + doc.id }, { silent: true });
+    doc.taskId = tid; tell(tid);
   };
   ACTIONS.okEnqNew = () => { if (!enqVis()) return; openModal({ title: L('طلب جديد', 'New enquiry'), wide: true, body: enqForm({}), submitLabel: L('تسجيل', 'Log it'), onSubmit: async f => { const r = await enqSave(f, {}); if (!r) return false; toast(L('اتسجّل', 'Logged')); rerender(); return true; } }); };
   ACTIONS.okEnqEdit = id => { const e = byId(COL, id); if (!e || !enqVis()) return; openModal({ title: L('تعديل الطلب', 'Edit enquiry'), wide: true, body: enqForm(e), onSubmit: async f => { const r = await enqSave(f, e); if (!r) return false; rerender(); return true; } }); };
@@ -1365,6 +1389,7 @@ html[data-theme="dark"] .okflow .okpill.g{color:#86efac}html[data-theme="dark"] 
   const hookEnq = () => {
     if (typeof EXTRA_VIEWS !== 'object' || EXTRA_VIEWS.enquiries) return;
     EXTRA_VIEWS.enquiries = () => enqPage();
+    if (Array.isArray(RENDER_HOOKS)) RENDER_HOOKS.push(() => { try { const r = S.route || {}; if (r.view !== 'enquiries' || !r.id || window.__okEnqOpened === r.id) return; window.__okEnqOpened = r.id; if (byId(COL, r.id)) setTimeout(() => ACTIONS.okEnqOpen(r.id), 60); } catch (e) { /* */ } });
     if (typeof EXTRA_TITLES === 'object') EXTRA_TITLES.enquiries = () => ({ title: L('الفرص والعروض', 'Enquiries & proposals'), sub: L('من أول طلب العميل لحد التعاقد — وبعدها يبقى مشروع', 'From the first enquiry to the contract — then it becomes a project') });
     if (typeof VIEW_TITLES === 'object') VIEW_TITLES.enquiries = 'الفرص والعروض';
     if (Array.isArray(NAV) && !NAV.some(n => n.id === 'enquiries')) { const at = NAV.findIndex(n => n.id === 'projects'); NAV.splice(at >= 0 ? at : 1, 0, { id: 'enquiries', label: 'الفرص والعروض', short: 'الفرص', icon: 'quote', count: () => (enqVis() ? enqs().filter(late).length : 0), countCls: 'warn' }); }
@@ -7056,6 +7081,8 @@ html[data-theme="dark"] .okst .pill.okp-g{color:#5fd3a0}html[data-theme="dark"] 
       add(p.clientDeadline, L('ميعاد التسليم للعميل', 'Client deadline')); if (p.dueDate && p.dueDate !== p.clientDeadline) add(p.dueDate, L('ميعاد التسليم', 'Due date'));
       const pl = p.okPlan && p.okPlan.stages; if (pl) Object.keys(pl).forEach(sid => { if (window.okSkipped && window.okSkipped(p, sid)) return; const st = (window.OEKO_PIPELINE || []).find(x => x.id === sid); if (pl[sid] && pl[sid].end) add(pl[sid].end, L('آخر مرحلة', 'End of') + ' ' + (st ? L(st.ar, st.name) : sid)); }); });
     list('tasks').filter(t => t && t.dueDate && t.assigneeId === me() && !['done', 'closed', 'cancelled'].includes(t.status) && t.kind !== 'notice' && t.kind !== 'update').forEach(t => { const k = String(t.dueDate).slice(0, 10); if (inR(k)) out.push({ day: k, t: '', title: t.title, icon: '✔', cls: 'k-task', ref: 'tk:' + t.id, sub: L('تاسك', 'Task') }); });
+    /* 30 Nov (Rawan): the CRM next-action tasks I gave someone show in my calendar too */
+    list('tasks').filter(t => t && t.dueDate && t.source === 'okenq' && t.assigneeId !== me() && (t.participants || []).some(x => x && x.id === me()) && !['done', 'closed', 'cancelled'].includes(t.status)).forEach(t => { const k = String(t.dueDate).slice(0, 10); if (inR(k)) out.push({ day: k, t: '', title: t.title, icon: '✔', cls: 'k-task', ref: 'tk:' + t.id, sub: L('تاسك على ', 'Task for ') + (((byId('workers', t.assigneeId) || {}).name) || '') }); });
     return out.sort((a, b) => (a.day + (a.t || '99')).localeCompare(b.day + (b.t || '99')));
   };
 
