@@ -1340,7 +1340,10 @@ html[data-theme="dark"] .okflow .okpill.g{color:#86efac}html[data-theme="dark"] 
   };
   ACTIONS.okEnqNew = () => { if (!enqVis()) return; openModal({ title: L('طلب جديد', 'New enquiry'), wide: true, body: enqForm({}), submitLabel: L('تسجيل', 'Log it'), onSubmit: async f => { const r = await enqSave(f, {}); if (!r) return false; toast(L('اتسجّل', 'Logged')); rerender(); return true; } }); };
   ACTIONS.okEnqEdit = id => { const e = byId(COL, id); if (!e || !enqVis()) return; openModal({ title: L('تعديل الطلب', 'Edit enquiry'), wide: true, body: enqForm(e), onSubmit: async f => { const r = await enqSave(f, e); if (!r) return false; rerender(); return true; } }); };
-  const enqLog = async (e, text, patch) => { const log = (e.log || []).concat([{ at: nowISO(), by: myName(), text }]).slice(-100); await Store.save(COL, Object.assign({}, e, patch || {}, { log, updatedAt: nowISO() })); rerender(); };
+  /* 3 Dec (Kholod, ticket #XPD): when an offer moves to another stage, a «Next action» whose date has already passed belonged to the
+     old step (e.g. «Offer preparation · 01/12» on a submitted offer) — it is cleared so the card is not red for nothing; the stage
+     hint asks for the new follow-up date. A next action set in the same move, or one still ahead, stays. */
+  const enqLog = async (e, text, patch) => { patch = Object.assign({}, patch || {}); if (patch.stage && patch.stage !== e.stage && e.next && e.next < todayISO() && !('next' in patch)) { patch.next = null; patch.nextWhat = ''; } const log = (e.log || []).concat([{ at: nowISO(), by: myName(), text }]).slice(-100); await Store.save(COL, Object.assign({}, e, patch, { log, updatedAt: nowISO() })); rerender(); };
   window.okEnqLog = enqLog;
   ACTIONS.okEnqOpen = id => {
     const e = byId(COL, id); const ro = !!e && !enqVis() && onOffer(e); if (!e || !(enqVis() || ro)) return; const si = ESTAGES.findIndex(s => s.id === e.stage); const closed = ro || ['won', 'lost'].includes(e.stage);
